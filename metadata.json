@@ -1,0 +1,6 @@
+{
+  "name": "PlanAura",
+  "description": "Friendly multi-agent AI event planning studio powered by The Planner, The Organizer, and The Safety Checker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
