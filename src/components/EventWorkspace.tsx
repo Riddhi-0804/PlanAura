@@ -4,11 +4,14 @@ import {
   ArrowLeft,
   Calendar,
   CheckCircle2,
+  Download,
   MessageSquare,
   Printer,
+  Upload,
   Users,
 } from 'lucide-react';
 import {
+  exportEventWorkspaceJson,
   formatCurrency,
   patchEventPlan,
   sanitizeFriendlyError,
@@ -34,6 +37,7 @@ interface EventWorkspaceProps {
   workspace: EventWorkspaceData;
   onWorkspaceUpdated: (updated: EventWorkspaceData) => void;
   onBackToEvents: () => void;
+  onOpenImport?: () => void;
 }
 
 export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
@@ -41,6 +45,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
   workspace,
   onWorkspaceUpdated,
   onBackToEvents,
+  onOpenImport,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('schedule');
   const [isSendingChat, setIsSendingChat] = useState(false);
@@ -139,6 +144,12 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
     await handleSendChat(lastFailedMessage);
   };
 
+  const handleExportJson = () => {
+    exportEventWorkspaceJson(workspace);
+    setSaveNotice('Exported .json');
+    window.setTimeout(() => setSaveNotice(null), 2000);
+  };
+
   const handleExportPrint = () => {
     window.print();
   };
@@ -199,7 +210,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setMobileChatOpen(true)}
@@ -208,13 +219,31 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
                 <MessageSquare className="w-3.5 h-3.5 text-[#68B092] dark:text-[#7CD4B0]" />
                 <span>Ask Your Planner</span>
               </button>
+              {onOpenImport && (
+                <button
+                  type="button"
+                  onClick={onOpenImport}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#0F1A15] hover:bg-[#F4F9F5] dark:hover:bg-[#263F34] px-3.5 py-2 text-xs font-semibold text-[#1E2F26] dark:text-[#EDF5F1] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#68B092] dark:text-[#7CD4B0]" />
+                  <span>Import Plan</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#0F1A15] hover:bg-[#F4F9F5] dark:hover:bg-[#263F34] px-3.5 py-2 text-xs font-semibold text-[#1E2F26] dark:text-[#EDF5F1] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#68B092] dark:text-[#7CD4B0]" />
+                <span>Export Plan</span>
+              </button>
               <button
                 type="button"
                 onClick={handleExportPrint}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#0F1A15] hover:bg-[#F4F9F5] dark:hover:bg-[#263F34] px-4 py-2 text-xs font-semibold text-[#1E2F26] dark:text-[#EDF5F1] transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#0F1A15] hover:bg-[#F4F9F5] dark:hover:bg-[#263F34] px-3.5 py-2 text-xs font-semibold text-[#1E2F26] dark:text-[#EDF5F1] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5 text-[#526D60] dark:text-[#9EB8AC]" />
-                <span>Export Plan / Print</span>
+                <span>Print</span>
               </button>
             </div>
           </div>

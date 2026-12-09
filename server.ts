@@ -35,10 +35,16 @@ import {
   updateEventWorkspace,
 } from './server/store.ts';
 import type {
+  AuditLogEntry,
+  BudgetCategory,
+  BudgetItem,
   ChatMessage,
+  ChecklistItem,
+  ChecklistPhase,
   CurrencyCode,
   EventPlan,
   EventRecord,
+  ScheduleItem,
 } from './src/types.ts';
 
 dotenv.config();
@@ -182,6 +188,222 @@ app.patch('/api/events/:id/plan', requireAuth, (req: AuthenticatedRequest, res) 
   }
 
   res.json(updated);
+});
+
+const ALLOWED_SCHEDULE_CATEGORIES = new Set<ScheduleItem['category']>([
+  'Logistics',
+  'Program',
+  'Catering',
+  'Networking',
+  'Buffer',
+]);
+const ALLOWED_BUDGET_CATEGORIES = new Set<BudgetCategory>([
+  'Venue',
+  'Food',
+  'Decor',
+  'Tech/AV',
+  'Contingency',
+  'Program',
+]);
+const ALLOWED_CHECKLIST_PHASES = new Set<ChecklistPhase>(['Pre-event', 'Day-of', 'Post-event']);
+
+function strOrDefault(val: unknown, fallback: string, maxLen: number): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, maxLen) : fallback;
+}
+
+app.post('/api/events/import', requireAuth, (req: AuthenticatedRequest, res) => {
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    res.status(400).json({ error: 'Please provide a valid JSON plan object to import.' });
+    return;
+  }
+
+  const rawEvent =
+    body.event && typeof body.event === 'object' && !Array.isArray(body.event)
+      ? (body.event as Record<string, unknown>)
+      : (body as Record<string, unknown>);
+  const rawPlan =
+    body.plan && typeof body.plan === 'object' && !Array.isArray(body.plan)
+      ? (body.plan as Record<string, unknown>)
+      : (body as Record<string, unknown>);
+
+  const rawTitle = strOrDefault(rawEvent.title ?? body.title, '', 140);
+  const rawType = strOrDefault(rawEvent.eventType ?? body.eventType, 'Custom Event', 80);
+  const rawDate = strOrDefault(
+    rawEvent.eventDate ?? body.eventDate,
+    new Date().toISOString().slice(0, 10),
+    40,
+  );
+  const rawBudget = Number(rawEvent.totalBudget ?? body.totalBudget);
+  const rawGuests = Number(rawEvent.guestCount ?? body.guestCount);
+  const rawCurrency = String(rawEvent.currency ?? body.currency ?? 'USD').toUpperCase() as CurrencyCode;
+
+  const hasPlanArrays =
+    Array.isArray(rawPlan.schedule) ||
+    Array.isArray(rawPlan.budgetSplit) ||
+    Array.isArray(rawPlan.checklist);
+
+  if (!rawTitle && !hasPlanArrays) {
+    res.status(400).json({
+      error:
+        'That file does not look like a PlanAura event plan. Make sure it includes an event title, schedule, budget, or checklist.',
+    });
+    return;
+  }
+
+  const totalBudget =
+    Number.isFinite(rawBudget) && rawBudget > 0 && rawBudget <= 100_000_000 ? rawBudget : 5000;
+  const guestCount =
+    Number.isInteger(rawGuests) && rawGuests >= 1 && rawGuests <= 100_000
+      ? rawGuests
+      : Number.isFinite(rawGuests) && rawGuests >= 1
+        ? Math.min(100_000, Math.round(rawGuests))
+        : 50;
+  const currency: CurrencyCode = ALLOWED_CURRENCIES.includes(rawCurrency) ? rawCurrency : 'USD';
+
+  const schedule: ScheduleItem[] = Array.isArray(rawPlan.schedule)
+    ? rawPlan.schedule.slice(0, 100).map((item, idx) => {
+        const s = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const cat = String(s.category ?? '') as ScheduleItem['category'];
+        return {
+          id: `sch_${crypto.randomUUID()}`,
+          startTime: strOrDefault(s.startTime, '09:00', 16),
+          endTime: strOrDefault(s.endTime, '10:00', 16),
+          title: strOrDefault(s.title, `Activity ${idx + 1}`, 160),
+          owner: strOrDefault(s.owner, 'Coordinator', 80),
+          location: strOrDefault(s.location, 'Main Venue', 120),
+          notes: typeof s.notes === 'string' ? s.notes.trim().slice(0, 500) : '',
+          category: ALLOWED_SCHEDULE_CATEGORIES.has(cat) ? cat : 'Program',
+        };
+      })
+    : [];
+
+  const budgetSplit: BudgetItem[] = Array.isArray(rawPlan.budgetSplit)
+    ? rawPlan.budgetSplit.slice(0, 100).map((item, idx) => {
+        const b = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const cat = String(b.category ?? '') as BudgetCategory;
+        const cost = Number(b.estimatedCost);
+        return {
+          id: `bud_${crypto.randomUUID()}`,
+          category: ALLOWED_BUDGET_CATEGORIES.has(cat) ? cat : 'Contingency',
+          item: strOrDefault(b.item, `Budget Item ${idx + 1}`, 160),
+          estimatedCost: Number.isFinite(cost) && cost >= 0 && cost <= 100_000_000 ? cost : 0,
+          notes: typeof b.notes === 'string' ? b.notes.trim().slice(0, 500) : '',
+        };
+      })
+    : [];
+
+  const checklist: ChecklistItem[] = Array.isArray(rawPlan.checklist)
+    ? rawPlan.checklist.slice(0, 150).map((item, idx) => {
+        const c = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const phase = String(c.phase ?? '') as ChecklistPhase;
+        return {
+          id: `chk_${crypto.randomUUID()}`,
+          phase: ALLOWED_CHECKLIST_PHASES.has(phase) ? phase : 'Pre-event',
+          task: strOrDefault(c.task, `Task ${idx + 1}`, 240),
+          deadline: strOrDefault(c.deadline, rawDate, 40),
+          owner: strOrDefault(c.owner, 'Organizer', 80),
+          completed: Boolean(c.completed),
+        };
+      })
+    : [];
+
+  const now = new Date().toISOString();
+  const eventId = `evt_${crypto.randomUUID()}`;
+  const title = rawTitle || `${rawType} Plan`;
+
+  const agentAuditLogs: AuditLogEntry[] = Array.isArray(rawPlan.agentAuditLogs)
+    ? rawPlan.agentAuditLogs.slice(0, 50).map((item) => {
+        const a = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const area = String(a.area ?? '') as AuditLogEntry['area'];
+        return {
+          id: `aud_${crypto.randomUUID()}`,
+          severity: a.severity === 'high' ? 'high' : 'medium',
+          area:
+            area === 'Schedule' || area === 'Budget' || area === 'Checklist' || area === 'Operations'
+              ? area
+              : 'Operations',
+          issueDetected: strOrDefault(a.issueDetected, 'Imported safety check note', 400),
+          resolutionApplied: strOrDefault(a.resolutionApplied, 'Reviewed on import', 400),
+          status: a.status === 'flagged' ? 'flagged' : 'resolved',
+          timestamp: typeof a.timestamp === 'string' ? a.timestamp : now,
+        };
+      })
+    : [];
+
+  const subTasks: string[] = Array.isArray(rawPlan.subTasks)
+    ? rawPlan.subTasks
+        .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        .slice(0, 20)
+        .map((t) => t.trim().slice(0, 240))
+    : ['Review imported timeline, budget allocations, and checklist owners.'];
+
+  const event: EventRecord = {
+    id: eventId,
+    userId: req.user!.id,
+    title,
+    eventType: rawType,
+    eventDate: rawDate,
+    totalBudget,
+    currency,
+    guestCount,
+    notes: typeof rawEvent.notes === 'string' ? rawEvent.notes.trim().slice(0, 1200) : '',
+    status: 'approved',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const plan: EventPlan = {
+    eventId,
+    strategySummary: strOrDefault(
+      rawPlan.strategySummary,
+      `Imported plan for ${title} (${guestCount} guests, ${totalBudget} ${currency} budget).`,
+      1200,
+    ),
+    subTasks,
+    schedule,
+    budgetSplit,
+    checklist,
+    agentAuditLogs,
+    approvalBadgeText: 'Ready to Go!',
+    updatedAt: now,
+  };
+
+  const rawMessages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
+  const initialMessages: ChatMessage[] =
+    rawMessages.length > 0
+      ? rawMessages.slice(-20).map((m: unknown, i: number) => {
+          const msg = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+          const sender = String(msg.sender ?? '');
+          const validSender: ChatMessage['sender'] =
+            sender === 'user' ||
+            sender === 'mastermind' ||
+            sender === 'workhorse' ||
+            sender === 'devils_advocate'
+              ? sender
+              : 'workhorse';
+          return {
+            id: `msg_${crypto.randomUUID()}`,
+            eventId,
+            sender: validSender,
+            message: strOrDefault(msg.message, 'Imported update', 1000),
+            timestamp: new Date(Date.now() + i * 5).toISOString(),
+          };
+        })
+      : [
+          {
+            id: `msg_${crypto.randomUUID()}`,
+            eventId,
+            sender: 'workhorse',
+            message: `I imported "${title}" with ${schedule.length} schedule blocks, ${budgetSplit.length} budget items, and ${checklist.length} to-do tasks. Ask me anytime if you'd like to adjust anything!`,
+            timestamp: now,
+          },
+        ];
+
+  saveNewEventWorkspace(event, plan, initialMessages);
+  res.status(201).json({ event, plan, messages: initialMessages });
 });
 
 // Multi-Agent Pipeline (SSE stream with checkpoint resume)

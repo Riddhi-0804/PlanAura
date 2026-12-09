@@ -116,6 +116,46 @@ export async function deleteEvent(eventId: string, token: string): Promise<void>
   await apiFetch(`/api/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' }, token);
 }
 
+export async function importEventWorkspace(
+  token: string,
+  payload: unknown,
+): Promise<EventWorkspaceData> {
+  return apiFetch<EventWorkspaceData>(
+    '/api/events/import',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token,
+  );
+}
+
+export function exportEventWorkspaceJson(workspace: EventWorkspaceData): void {
+  const bundle = {
+    version: 1,
+    app: 'PlanAura',
+    exportedAt: new Date().toISOString(),
+    event: workspace.event,
+    plan: workspace.plan,
+    messages: workspace.messages,
+  };
+  const json = JSON.stringify(bundle, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const slug = workspace.event.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '')
+    .slice(0, 48);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `planaura-${slug || 'event-plan'}.json`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function patchEventPlan(
   eventId: string,
   token: string,

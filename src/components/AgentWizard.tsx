@@ -11,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Upload,
   Users,
 } from 'lucide-react';
 import {
@@ -72,6 +73,7 @@ interface AgentWizardProps {
   onRequireAuth: () => void;
   onEnterDemo: () => Promise<void>;
   onWorkspaceCreated: (workspace: EventWorkspaceData) => void;
+  onImportPlan?: () => void;
 }
 
 export const AgentWizard: React.FC<AgentWizardProps> = ({
@@ -81,6 +83,7 @@ export const AgentWizard: React.FC<AgentWizardProps> = ({
   onRequireAuth,
   onEnterDemo,
   onWorkspaceCreated,
+  onImportPlan,
 }) => {
   const [eventType, setEventType] = useState(initialPreset?.eventType ?? 'Corporate Meetup');
   const [customEventType, setCustomEventType] = useState('');
@@ -237,24 +240,36 @@ export const AgentWizard: React.FC<AgentWizardProps> = ({
         <p className="text-base text-[#526D60] dark:text-[#9EB8AC] mt-2.5 leading-relaxed max-w-2xl">
           Share your occasion, date, budget, and guest count. Your 3-part AI planning team will put together a clear schedule, budget split, and safety-checked to-do list in seconds.
         </p>
-        {!user && (
-          <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div className="mt-5 flex flex-wrap items-center gap-3">
+          {!user && (
+            <>
+              <button
+                type="button"
+                onClick={onEnterDemo}
+                className="rounded-xl bg-[#68B092] hover:bg-[#549B7D] dark:bg-[#7CD4B0] dark:hover:bg-[#64BF9A] text-white dark:text-[#0F1A15] font-semibold px-4 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Try Sample Event Workspace
+              </button>
+              <button
+                type="button"
+                onClick={onRequireAuth}
+                className="rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#16261F] hover:bg-[#A7D7C5]/20 dark:hover:bg-[#263F34] text-[#1E2F26] dark:text-[#EDF5F1] font-medium px-4 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Sign In or Create Account
+              </button>
+            </>
+          )}
+          {onImportPlan && (
             <button
               type="button"
-              onClick={onEnterDemo}
-              className="rounded-xl bg-[#68B092] hover:bg-[#549B7D] dark:bg-[#7CD4B0] dark:hover:bg-[#64BF9A] text-white dark:text-[#0F1A15] font-semibold px-4 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer"
+              onClick={onImportPlan}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#16261F] hover:bg-[#A7D7C5]/20 dark:hover:bg-[#263F34] text-[#1E2F26] dark:text-[#EDF5F1] font-medium px-4 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer"
             >
-              Try Sample Event Workspace
+              <Upload className="w-4 h-4 text-[#68B092] dark:text-[#7CD4B0]" />
+              <span>Import Existing Plan</span>
             </button>
-            <button
-              type="button"
-              onClick={onRequireAuth}
-              className="rounded-xl border border-[#D8E8DC] dark:border-[#263F34] bg-white dark:bg-[#16261F] hover:bg-[#A7D7C5]/20 dark:hover:bg-[#263F34] text-[#1E2F26] dark:text-[#EDF5F1] font-medium px-4 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer"
-            >
-              Sign In or Create Account
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

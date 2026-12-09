@@ -3,6 +3,7 @@ import { AgentWizard } from './components/AgentWizard';
 import { AuthModal } from './components/AuthModal';
 import { EventWorkspace } from './components/EventWorkspace';
 import { Header, type AppView } from './components/Header';
+import { ImportPlanModal } from './components/ImportPlanModal';
 import { LandingPage, type EventPreset } from './components/LandingPage';
 import { SavedEventsView } from './components/SavedEventsView';
 import {
@@ -25,6 +26,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const [activeView, setActiveView] = useState<AppView>('home');
   const [wizardPreset, setWizardPreset] = useState<EventPreset | null>(null);
@@ -206,6 +208,7 @@ export default function App() {
             onRequireAuth={() => setAuthModalOpen(true)}
             onEnterDemo={handleEnterDemo}
             onWorkspaceCreated={handleWorkspaceCreated}
+            onImportPlan={() => setImportModalOpen(true)}
           />
         )}
 
@@ -216,6 +219,7 @@ export default function App() {
             onOpenEvent={handleOpenEvent}
             onDeleteEvent={handleDeleteEvent}
             onCreateNew={() => handleStartPlanning()}
+            onImportPlan={() => setImportModalOpen(true)}
           />
         )}
 
@@ -225,6 +229,7 @@ export default function App() {
             workspace={activeWorkspace}
             onWorkspaceUpdated={handleWorkspaceUpdated}
             onBackToEvents={() => setActiveView('events')}
+            onOpenImport={() => setImportModalOpen(true)}
           />
         )}
       </main>
@@ -233,6 +238,14 @@ export default function App() {
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
+      />
+
+      <ImportPlanModal
+        isOpen={importModalOpen}
+        token={token}
+        onClose={() => setImportModalOpen(false)}
+        onRequireAuth={() => setAuthModalOpen(true)}
+        onImported={handleWorkspaceCreated}
       />
     </div>
   );
