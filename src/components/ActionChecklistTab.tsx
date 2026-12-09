@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { CheckSquare, Plus, Square, Trash2 } from 'lucide-react';
+import { calculateChecklistProgress } from '../../shared/planMath';
 import type { ChecklistItem, ChecklistPhase } from '../types';
 
 const PHASES: ChecklistPhase[] = ['Pre-event', 'Day-of', 'Post-event'];
@@ -20,12 +21,10 @@ export const ActionChecklistTab: React.FC<ActionChecklistTabProps> = ({
   const [newDeadline, setNewDeadline] = useState('');
   const [newOwner, setNewOwner] = useState('Event Host');
 
-  const completedCount = useMemo(
-    () => checklist.filter((item) => item.completed).length,
+  const { completedCount, completionPct } = useMemo(
+    () => calculateChecklistProgress(checklist),
     [checklist],
   );
-  const completionPct =
-    checklist.length > 0 ? Math.round((completedCount / checklist.length) * 100) : 0;
 
   const filteredItems = useMemo(() => {
     if (phaseFilter === 'All') return checklist;

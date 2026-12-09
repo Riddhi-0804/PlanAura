@@ -11,6 +11,12 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  calculateBudgetMetrics,
+  calculateChecklistProgress,
+  computeWorkspaceHealth,
+  formatCountdownLabel,
+} from '../../shared/planMath';
+import {
   exportEventWorkspaceJson,
   formatCurrency,
   patchEventPlan,
@@ -57,33 +63,20 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
   const { event, plan, messages } = workspace;
 
   const summary = useMemo(() => {
-    const allocated = plan.budgetSplit.reduce(
-      (sum, item) => sum + Number(item.estimatedCost || 0),
-      0,
+    const { remaining: budgetLeft, isOverBudget } = calculateBudgetMetrics(
+      event.totalBudget,
+      event.guestCount,
+      plan.budgetSplit,
     );
-    const budgetLeft = event.totalBudget - allocated;
-    const isOverBudget = budgetLeft < 0;
-
-    const doneTasks = plan.checklist.filter((c) => c.completed).length;
-    const totalTasks = plan.checklist.length;
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const target = new Date(`${event.eventDate}T00:00:00`);
-    const diffDays = Number.isNaN(target.getTime())
-      ? null
-      : Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-    let daysLabel = 'Date set';
-    if (diffDays !== null) {
-      if (diffDays > 1) daysLabel = `${diffDays} days away`;
-      else if (diffDays === 1) daysLabel = 'Tomorrow!';
-      else if (diffDays === 0) daysLabel = 'Today!';
-      else daysLabel = `${Math.abs(diffDays)}d ago`;
-    }
-
-    const hasFlaggedAudit = plan.agentAuditLogs.some((a) => a.status === 'flagged');
-    const isHealthy = !isOverBudget && !hasFlaggedAudit;
+    const { completedCount: doneTasks, totalCount: totalTasks } = calculateChecklistProgress(
+      plan.checklist,
+    );
+    const daysLabel = formatCountdownLabel(event.eventDate);
+    const isHealthy = computeWorkspaceHealth(
+      event.totalBudget,
+      plan.budgetSplit,
+      plan.agentAuditLogs,
+    );
 
     return {
       budgetLeft,
@@ -93,7 +86,14 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
       daysLabel,
       isHealthy,
     };
-  }, [event.eventDate, event.totalBudget, plan.agentAuditLogs, plan.budgetSplit, plan.checklist]);
+  }, [
+    event.eventDate,
+    event.guestCount,
+    event.totalBudget,
+    plan.agentAuditLogs,
+    plan.budgetSplit,
+    plan.checklist,
+  ]);
 
   const notifySaved = () => {
     setSaveNotice('Saved');

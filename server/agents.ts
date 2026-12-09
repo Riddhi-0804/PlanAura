@@ -1,4 +1,14 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import { callAIWithRetry, createGeminiClient } from './aiClient.ts';
+import { VALIDATION_LIMITS } from './config.ts';
+import {
+  ChatModificationResultSchema,
+  DevilsAdvocateOutputSchema,
+  MastermindOutputSchema,
+  parseAndValidateAiJson,
+  RevisionOutputSchema,
+  WorkhorseDraftOutputSchema,
+} from './schemas.ts';
 import type {
   AuditLogEntry,
   BudgetItem,
@@ -9,234 +19,6 @@ import type {
   EventRecord,
   ScheduleItem,
 } from '../src/types.ts';
-
-const DEFAULT_PRIMARY_AI_MODEL = 'gemini-4-hydrogen';
-const DEFAULT_FALLBACK_AI_MODEL = 'gemini-3.1-flash-lite';
-const MAX_RETRIES = 4;
-
-function isRetiredModelName(modelName: string): boolean {
-  const normalized = modelName.replace(/^models\//i, '').trim().toLowerCase();
-  return (
-    normalized === 'gemini-pro' ||
-    normalized === 'gemini-flash' ||
-    normalized.startsWith('gemini-1.') ||
-    normalized.startsWith('gemini-2.0') ||
-    normalized.startsWith('gemini-2.5')
-  );
-}
-
-function resolveModel(envValue: string | undefined, defaultModel: string, label: string): string {
-  const cleaned = envValue?.trim().replace(/^models\//i, '');
-  if (!cleaned) {
-    return defaultModel;
-  }
-  if (isRetiredModelName(cleaned)) {
-    console.warn(
-      `[PlanAura AI] Configured ${label} "${cleaned}" is retired/unavailable; automatically using "${defaultModel}".`,
-    );
-    return defaultModel;
-  }
-  return cleaned;
-}
-
-const PRIMARY_AI_MODEL = resolveModel(
-  process.env.PRIMARY_AI_MODEL,
-  DEFAULT_PRIMARY_AI_MODEL,
-  'PRIMARY_AI_MODEL',
-);
-const FALLBACK_AI_MODEL = resolveModel(
-  process.env.FALLBACK_AI_MODEL,
-  DEFAULT_FALLBACK_AI_MODEL,
-  'FALLBACK_AI_MODEL',
-);
-
-export class FriendlyAIError extends Error {
-  statusCode: number;
-  isTransient: boolean;
-
-  constructor(message: string, statusCode = 503, isTransient = true) {
-    super(message);
-    this.name = 'FriendlyAIError';
-    this.statusCode = statusCode;
-    this.isTransient = isTransient;
-  }
-}
-
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new FriendlyAIError(
-      'Our AI planning service is not configured yet. Please add your Gemini API key in Settings > Secrets.',
-      503,
-      false,
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function extractNumericStatus(err: unknown): number | null {
-  if (!err || typeof err !== 'object') return null;
-  const obj = err as Record<string, unknown>;
-  if (typeof obj.status === 'number') return obj.status;
-  if (typeof obj.code === 'number') return obj.code;
-  if (obj.error && typeof obj.error === 'object') {
-    const nested = obj.error as Record<string, unknown>;
-    if (typeof nested.code === 'number') return nested.code;
-    if (typeof nested.status === 'number') return nested.status;
-  }
-  return null;
-}
-
-function isModelNotFoundError(err: unknown): boolean {
-  const status = extractNumericStatus(err);
-  if (status === 404) return true;
-  const rawMsg = err instanceof Error ? err.message : String(err ?? '');
-  const lower = rawMsg.toLowerCase();
-  return (
-    lower.includes('"code":404') ||
-    lower.includes('not_found') ||
-    lower.includes('no longer available') ||
-    lower.includes('is not found')
-  );
-}
-
-export function isTransientAIError(err: unknown): boolean {
-  const status = extractNumericStatus(err);
-  if (status === 429 || status === 503 || status === 502 || status === 504) {
-    return true;
-  }
-
-  const rawMsg = err instanceof Error ? err.message : String(err ?? '');
-  const lower = rawMsg.toLowerCase();
-  return (
-    lower.includes('503') ||
-    lower.includes('429') ||
-    lower.includes('unavailable') ||
-    lower.includes('high demand') ||
-    lower.includes('resource_exhausted') ||
-    lower.includes('overloaded') ||
-    lower.includes('rate limit') ||
-    lower.includes('temporarily') ||
-    lower.includes('timeout') ||
-    lower.includes('econnreset')
-  );
-}
-
-export function formatFriendlyAIError(err: unknown): FriendlyAIError {
-  if (err instanceof FriendlyAIError) {
-    return err;
-  }
-
-  if (isTransientAIError(err)) {
-    return new FriendlyAIError(
-      'Our planning team is extra busy right now due to high traffic. Please try again in a few moments.',
-      503,
-      true,
-    );
-  }
-
-  const rawMsg = err instanceof Error ? err.message : String(err ?? '');
-  const lower = rawMsg.toLowerCase();
-  if (
-    lower.includes('api_key_invalid') ||
-    lower.includes('permission_denied') ||
-    lower.includes('403') ||
-    lower.includes('gemini_api_key')
-  ) {
-    return new FriendlyAIError(
-      'Our AI planning service is temporarily unavailable. Please verify your API key in Settings > Secrets and try again.',
-      503,
-      false,
-    );
-  }
-
-  return new FriendlyAIError(
-    'Our planning team ran into an unexpected hiccup while updating your plan. Please try again in a moment.',
-    502,
-    false,
-  );
-}
-
-export async function callAIWithRetry<T>(
-  stageName: string,
-  operation: (modelName: string) => Promise<T>,
-): Promise<T> {
-  const fallbackChain = Array.from(
-    new Set([
-      FALLBACK_AI_MODEL,
-      DEFAULT_PRIMARY_AI_MODEL,
-      DEFAULT_FALLBACK_AI_MODEL,
-    ].filter((m) => Boolean(m) && m !== PRIMARY_AI_MODEL)),
-  );
-
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      return await operation(PRIMARY_AI_MODEL);
-    } catch (err) {
-      lastError = err;
-
-      if (isModelNotFoundError(err)) {
-        console.warn(
-          `[PlanAura AI] ${stageName} model "${PRIMARY_AI_MODEL}" returned 404/NOT_FOUND. Switching to fallback chain...`,
-        );
-        break;
-      }
-
-      const transient = isTransientAIError(err);
-      if (!transient) {
-        console.error(`[PlanAura AI] ${stageName} failed with non-retryable error:`, err);
-        throw formatFriendlyAIError(err);
-      }
-
-      if (attempt < MAX_RETRIES) {
-        const baseBackoffMs = Math.pow(2, attempt) * 1000; // 1s, 2s, 4s, 8s
-        const jitterMs = Math.floor(Math.random() * 301); // up to 300ms jitter
-        const delayMs = baseBackoffMs + jitterMs;
-        console.warn(
-          `[PlanAura AI] ${stageName} received high-demand/rate-limit response on "${PRIMARY_AI_MODEL}". Retry ${attempt + 1}/${MAX_RETRIES} in ${delayMs}ms...`,
-        );
-        await sleep(delayMs);
-      }
-    }
-  }
-
-  for (const fallbackModel of fallbackChain) {
-    console.warn(
-      `[PlanAura AI] ${stageName} trying fallback model "${fallbackModel}"...`,
-    );
-    try {
-      const result = await operation(fallbackModel);
-      console.info(
-        `[PlanAura AI] ${stageName} succeeded using fallback model "${fallbackModel}".`,
-      );
-      return result;
-    } catch (fallbackErr) {
-      lastError = fallbackErr;
-      console.error(
-        `[PlanAura AI] ${stageName} fallback model "${fallbackModel}" failed:`,
-        fallbackErr,
-      );
-      if (!isTransientAIError(fallbackErr) && !isModelNotFoundError(fallbackErr)) {
-        throw formatFriendlyAIError(fallbackErr);
-      }
-    }
-  }
-
-  throw formatFriendlyAIError(lastError);
-}
 
 export interface EventGenerationInput {
   eventType: string;
@@ -282,21 +64,32 @@ export interface RevisionOutput {
   approvalBadgeText: string;
 }
 
-function parseJsonResponse<T>(text: string | undefined, stageName: string): T {
-  if (!text) {
-    throw new Error(`${stageName} returned an empty response from the model.`);
-  }
-  try {
-    return JSON.parse(text.trim()) as T;
-  } catch {
-    throw new Error(`${stageName} returned malformed JSON output.`);
-  }
+export interface ChatModificationResult {
+  workhorseReply: string;
+  updatedGuestCount?: number | null;
+  updatedTotalBudget?: number | null;
+  updatedEventDate?: string | null;
+  schedule: ScheduleItem[];
+  budgetSplit: BudgetItem[];
+  checklist: ChecklistItem[];
+  devilsAdvocateHasNewRisk: boolean;
+  devilsAdvocateComment: string;
+  newAuditEntry?: {
+    severity: 'high' | 'medium';
+    area: 'Schedule' | 'Budget' | 'Checklist' | 'Operations';
+    issueDetected: string;
+    resolutionApplied: string;
+  } | null;
 }
 
+/**
+ * Stage 1 (The Planner / Mastermind): Analyzes guest count, per-head budget, and event brief
+ * to produce a plain-English strategic overview, prioritized sub-tasks, and risk flags.
+ */
 export async function runMastermindAgent(
   input: EventGenerationInput,
 ): Promise<MastermindOutput> {
-  const ai = getAiClient();
+  const ai = createGeminiClient();
   const perGuest = (input.totalBudget / Math.max(1, input.guestCount)).toFixed(2);
 
   return callAIWithRetry('The Planner (Mastermind)', async (modelName) => {
@@ -341,15 +134,19 @@ export async function runMastermindAgent(
       },
     });
 
-    return parseJsonResponse<MastermindOutput>(response.text, 'The Planner');
+    return parseAndValidateAiJson(response.text, MastermindOutputSchema, 'The Planner');
   });
 }
 
+/**
+ * Stage 2 (The Organizer / Workhorse): Translates the strategic brief into an itemized
+ * timeline, categorized budget split, and phased action checklist.
+ */
 export async function runWorkhorseAgent(
   input: EventGenerationInput,
   mastermind: MastermindOutput,
 ): Promise<WorkhorseDraftOutput> {
-  const ai = getAiClient();
+  const ai = createGeminiClient();
 
   return callAIWithRetry('The Organizer (Workhorse)', async (modelName) => {
     const response = await ai.models.generateContent({
@@ -441,17 +238,23 @@ Budget Guidance: ${mastermind.budgetGuidance}`,
       },
     });
 
-    const draft = parseJsonResponse<WorkhorseDraftOutput>(response.text, 'The Organizer');
-    draft.checklist = draft.checklist.map((item) => ({ ...item, completed: false }));
-    return draft;
+    const draft = parseAndValidateAiJson(response.text, WorkhorseDraftOutputSchema, 'The Organizer');
+    return {
+      ...draft,
+      checklist: draft.checklist.map((item) => ({ ...item, completed: false })),
+    };
   });
 }
 
+/**
+ * Stage 3 (The Safety Checker / Devil's Advocate): Audits the draft plan for timing clashes,
+ * missing transition buffers, hidden fees, or overlooked operational details.
+ */
 export async function runDevilsAdvocateAgent(
   input: EventGenerationInput,
   draft: WorkhorseDraftOutput,
 ): Promise<DevilsAdvocateOutput> {
-  const ai = getAiClient();
+  const ai = createGeminiClient();
 
   return callAIWithRetry("The Safety Checker (Devil's Advocate)", async (modelName) => {
     const response = await ai.models.generateContent({
@@ -497,16 +300,24 @@ ${JSON.stringify(draft)}`,
       },
     });
 
-    return parseJsonResponse<DevilsAdvocateOutput>(response.text, 'The Safety Checker');
+    return parseAndValidateAiJson(
+      response.text,
+      DevilsAdvocateOutputSchema,
+      'The Safety Checker',
+    );
   });
 }
 
+/**
+ * Stage 4 (Automated Revision Loop): Resolves every critique flagged by The Safety Checker
+ * while staying within the user's total budget cap, returning the polished plan and audit log.
+ */
 export async function runWorkhorseRevisionLoop(
   input: EventGenerationInput,
   draft: WorkhorseDraftOutput,
   audit: DevilsAdvocateOutput,
 ): Promise<RevisionOutput> {
-  const ai = getAiClient();
+  const ai = createGeminiClient();
   const now = new Date().toISOString();
 
   return callAIWithRetry('Double-Checking & Polishing', async (modelName) => {
@@ -611,13 +422,11 @@ ${JSON.stringify(audit.critiques)}`,
       },
     });
 
-    const parsed = parseJsonResponse<{
-      schedule: ScheduleItem[];
-      budgetSplit: BudgetItem[];
-      checklist: ChecklistItem[];
-      auditLogs: Array<Omit<AuditLogEntry, 'status' | 'timestamp'>>;
-      approvalBadgeText: string;
-    }>(response.text, 'Double-Checking & Polishing');
+    const parsed = parseAndValidateAiJson(
+      response.text,
+      RevisionOutputSchema,
+      'Double-Checking & Polishing',
+    );
 
     return {
       schedule: parsed.schedule,
@@ -633,34 +442,20 @@ ${JSON.stringify(audit.critiques)}`,
   });
 }
 
-export interface ChatModificationResult {
-  workhorseReply: string;
-  updatedGuestCount?: number;
-  updatedTotalBudget?: number;
-  updatedEventDate?: string;
-  schedule: ScheduleItem[];
-  budgetSplit: BudgetItem[];
-  checklist: ChecklistItem[];
-  devilsAdvocateHasNewRisk: boolean;
-  devilsAdvocateComment: string;
-  newAuditEntry?: {
-    severity: 'high' | 'medium';
-    area: 'Schedule' | 'Budget' | 'Checklist' | 'Operations';
-    issueDetected: string;
-    resolutionApplied: string;
-  };
-}
-
+/**
+ * Dynamic Chat Coordinator: Interprets a natural-language user instruction against the live
+ * event workspace, updates schedule/budget/checklist/metadata, and runs a safety check.
+ */
 export async function runDynamicChatModification(
   event: EventRecord,
   plan: EventPlan,
   userMessage: string,
   recentMessages: ChatMessage[],
 ): Promise<ChatModificationResult> {
-  const ai = getAiClient();
+  const ai = createGeminiClient();
 
   const historySummary = recentMessages
-    .slice(-6)
+    .slice(-VALIDATION_LIMITS.recentChatContextCount)
     .map((m) => `${m.sender.toUpperCase()}: ${m.message}`)
     .join('\n');
 
@@ -789,6 +584,10 @@ ${JSON.stringify({
       },
     });
 
-    return parseJsonResponse<ChatModificationResult>(response.text, 'Ask Your Planner');
+    return parseAndValidateAiJson(
+      response.text,
+      ChatModificationResultSchema,
+      'Ask Your Planner',
+    );
   });
 }

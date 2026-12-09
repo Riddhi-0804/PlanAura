@@ -1,42 +1,53 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { AUTH_CONFIG, loadServerConfig } from './config.ts';
 
 const RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSigningSecret(): string {
-  return process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : RUNTIME_SECRET;
+  const cfg = loadServerConfig();
+  return cfg.sessionSecret ?? RUNTIME_SECRET;
 }
 
+/**
+ * Hashes a user password with a random 16-byte salt using scrypt.
+ */
 export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  const salt = crypto.randomBytes(AUTH_CONFIG.saltBytes).toString('hex');
+  const derived = crypto
+    .scryptSync(password, salt, AUTH_CONFIG.scryptKeyBytes)
+    .toString('hex');
   return `${salt}:${derived}`;
 }
 
+/**
+ * Verifies a plaintext password against a stored `salt:hash` string in constant time.
+ */
 export function verifyPassword(password: string, storedHash: string): boolean {
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
   if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
+  const derived = crypto.scryptSync(password, salt, AUTH_CONFIG.scryptKeyBytes);
   const storedBuf = Buffer.from(keyHex, 'hex');
   if (derived.length !== storedBuf.length) return false;
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-interface TokenPayload {
+export interface TokenPayload {
   sub: string;
   email: string;
   exp: number;
 }
 
+/**
+ * Issues a signed HMAC-SHA256 bearer token valid for the configured token TTL.
+ */
 export function signAuthToken(userId: string, email: string): string {
   const payload: TokenPayload = {
     sub: userId,
     email,
-    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    exp: Date.now() + AUTH_CONFIG.tokenTtlMs,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
@@ -46,6 +57,9 @@ export function signAuthToken(userId: string, email: string): string {
   return `${encoded}.${sig}`;
 }
 
+/**
+ * Verifies an HMAC-SHA256 bearer token signature and expiration timestamp.
+ */
 export function verifyAuthToken(token: string): TokenPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -80,6 +94,9 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
+/**
+ * Express middleware enforcing a valid `Authorization: Bearer <token>` header.
+ */
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { AlertTriangle, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { calculateBudgetMetrics } from '../../shared/planMath';
 import { formatCurrency } from '../lib/api';
 import type { BudgetCategory, BudgetItem, CurrencyCode } from '../types';
 
@@ -47,30 +48,20 @@ export const BudgetAnalyzerTab: React.FC<BudgetAnalyzerTabProps> = ({
     notes: '',
   });
 
-  const allocatedTotal = useMemo(
-    () => budgetSplit.reduce((sum, item) => sum + Number(item.estimatedCost || 0), 0),
-    [budgetSplit],
+  const { allocatedTotal, remaining, isOverBudget, perGuest, categoryTotals } = useMemo(
+    () => calculateBudgetMetrics(totalBudget, guestCount, budgetSplit),
+    [totalBudget, guestCount, budgetSplit],
   );
-  const remaining = totalBudget - allocatedTotal;
-  const isOverBudget = remaining < 0;
-  const perGuest = allocatedTotal / Math.max(1, guestCount);
 
-  const chartData = useMemo(() => {
-    const grouped = new Map<BudgetCategory, number>();
-    for (const item of budgetSplit) {
-      grouped.set(
-        item.category,
-        (grouped.get(item.category) ?? 0) + Number(item.estimatedCost || 0),
-      );
-    }
-    return Array.from(grouped.entries())
-      .filter(([, value]) => value > 0)
-      .map(([name, value]) => ({
-        name,
+  const chartData = useMemo(
+    () =>
+      categoryTotals.map(({ category, value }) => ({
+        name: category,
         value,
-        color: CATEGORY_COLORS[name] ?? '#68B092',
-      }));
-  }, [budgetSplit]);
+        color: CATEGORY_COLORS[category] ?? '#68B092',
+      })),
+    [categoryTotals],
+  );
 
   const handleDelete = async (id: string) => {
     await onSaveBudget(budgetSplit.filter((b) => b.id !== id));
